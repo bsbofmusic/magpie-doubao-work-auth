@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -16,10 +16,10 @@ process.env.DOUBAO_WORK_CACHE = dir
 const { ConversationLease } = await import('../lib/lease.mjs')
 
 /** 造一个只回固定应答的 session */
-function fakeSession({ ackId = '123456', deleteResult = true, brokenDelete = false, onDelete } = {}) {
+function fakeSession({ uid = 'u1', ackId = '123456', deleteResult = true, brokenDelete = false, onDelete } = {}) {
   const calls = []
   return {
-    uid: 'u1',
+    uid,
     profile: 'p',
     bot: '999',
     calls,
@@ -42,7 +42,7 @@ function fakeSession({ ackId = '123456', deleteResult = true, brokenDelete = fal
         return Response.json({
           status_code: 0,
           downlink_body: {
-            pull_recent_conv_chain_downlink_body: { user_id: 'u1', cells: [], has_more: false },
+            pull_recent_conv_chain_downlink_body: { user_id: uid, cells: [], has_more: false },
           },
         })
       }
@@ -111,6 +111,41 @@ test('清理失败时保留重试标记，不把已拿到的回复变成错误',
   // 传了 originalError（上游本身有错）时不该再抛清理错误，避免掩盖真实原因
   await lease.finish(new Error('上游失败'))
   assert.equal(lease.record.retry, true, '应留下重试标记')
+})
+
+test('积压很多时只清一部分，不把请求拖死', async () => {
+  // 207 条积压记录时，begin 逐条翻历史，每个请求光清理就要 240 秒，
+  // 自己的超时先到，失败又留下新的 retry 记录。清理必须有上限。
+  const session = fakeSession({ uid: 'u-budget' })
+  const lease = new ConversationLease(session, makeBody(`local_${'f'.repeat(32)}`))
+  await mkdir(lease.dir, { recursive: true })
+  for (let i = 100; i < 120; i += 1) {
+    const localId = `local_${i.toString(16).padStart(32, '0')}`
+    await writeFile(join(lease.dir, `${localId}.json`), JSON.stringify({
+      localId, bot: '999', startedAt: Date.now() - 3_600_000, pid: 999_999,
+    }))
+  }
+  await lease.begin()
+  const pages = session.calls.filter((call) => call.path.includes('recent_conv')).length
+  assert.ok(pages <= 8 * 5, `历史分页应受上限约束，实际 ${pages} 页`)
+  const left = (await readdir(lease.dir)).filter((name) => name.startsWith('local_') && name !== `${lease.record.localId}.json`)
+  assert.equal(left.length, 12, '其余记录应留到后面的请求再清')
+  await lease.finish()
+})
+
+test('清不掉的记录超过期限就不再联网', async () => {
+  const session = fakeSession({ uid: 'u-giveup' })
+  const lease = new ConversationLease(session, makeBody(`local_${'9'.repeat(32)}`))
+  await mkdir(lease.dir, { recursive: true })
+  const stale = `local_${'8'.repeat(32)}`
+  await writeFile(join(lease.dir, `${stale}.json`), JSON.stringify({
+    localId: stale, bot: '999', startedAt: Date.now() - 8 * 24 * 60 * 60 * 1000, pid: 999_999, retry: true,
+  }))
+  await lease.begin()
+  assert.equal(session.calls.length, 0, '过期记录不该再发请求')
+  const left = await readdir(lease.dir)
+  assert.ok(!left.includes(`${stale}.json`), '过期记录应被丢掉')
+  await lease.finish()
 })
 
 test('清理', async () => {

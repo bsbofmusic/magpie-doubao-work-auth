@@ -142,13 +142,34 @@ test('tool_choice=required 但没返回调用时报错', () => {
   assert.throws(() => decodeReply('普通回答', prepared), /工具调用/)
 })
 
-test('返回未声明的工具时报错', () => {
+test('未声明或缺失 name 的工具调用被丢弃，不中断整轮（issue #27）', () => {
+  // 工具调用靠 prompt 模拟，多轮之后模型偶尔会吐出 name 缺失或拼错的调用。
+  // 那是模型跑偏而不是协议错误——丢掉坏的、保留好的，比让用户整轮失败好。
   const prepared = prepareRequest({
     model: 'm',
     messages: [{ role: 'user', content: 'x' }],
-    tools: [{ type: 'function', function: { name: 't' } }],
+    tools: [
+      { type: 'function', function: { name: 't' } },
+      { type: 'function', function: { name: 'u' } },
+    ],
   })
-  assert.throws(() => decodeReply('{"content":"","tool_calls":[{"name":"evil","arguments":{}}]}', prepared), /未声明的工具/)
+
+  // 一好一坏：坏的那个丢掉，好的照常返回
+  const mixed = decodeReply(
+    '{"content":"","tool_calls":[{"name":"t","arguments":{"a":1}},{"name":"evil","arguments":{}}]}',
+    prepared,
+  )
+  assert.equal(mixed.tool_calls.length, 1)
+  assert.equal(mixed.tool_calls[0].function.name, 't')
+
+  // name 缺失：整条丢掉，退回正文
+  const missing = decodeReply('{"content":"我不确定该调什么","tool_calls":[{"arguments":{}}]}', prepared)
+  assert.equal(missing.tool_calls, undefined, 'name 缺失时不该产出 tool_calls')
+  assert.equal(missing.content, '我不确定该调什么')
+
+  // name 是 null 也一样
+  const nullName = decodeReply('{"content":"","tool_calls":[{"name":null,"arguments":{}}]}', prepared)
+  assert.equal(nullName.tool_calls, undefined)
 })
 
 test('json_object 校验', () => {

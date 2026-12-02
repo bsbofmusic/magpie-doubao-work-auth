@@ -274,7 +274,7 @@ test('签到状态做成额度窗口：未签时提示去客户端', () => {
   assert.ok(signin, '额度卡片应含签到窗口')
   assert.match(signin.name, /今日未签/)
   assert.match(signin.name, /可领 200 额度/)
-  assert.equal(signin.usedNote, '需去豆包电脑版领')
+  assert.equal(signin.usedNote, '请去豆包电脑版签')
   assert.equal(signin.streak, 2)
   assert.equal(signin.credit, 200)
 })
@@ -357,4 +357,19 @@ test('两个池都满时不标 aside（账号确实没额度了）', () => {
   }
   const quota = normalizeQuota({}, summary, 'u')
   for (const w of quota.windows) assert.equal(w.aside, false, `${w.name} 不该标 aside`)
+})
+
+test('签到窗口只报状态，不代签：已签说已签，未签让用户自己去', () => {
+  // 需求：能查今天签没签就够了。已签就如实说「今天已签到」，
+  // 没签就提示用户去客户端自己签——插件不替他发那个请求。
+  const done = normalizeQuota({}, {}, 'u', { found: true, claimed: true, points: 200, streak: 3 })
+  const a = done.windows.find((w) => w.name.startsWith('每日签到'))
+  assert.match(a.name, /今日已签/)
+  assert.equal(a.usedNote, '已领取', '已签时说已领取，不要说“请去”')
+
+  const todo = normalizeQuota({}, {}, 'u', { found: true, claimed: false, points: 200 })
+  const b = todo.windows.find((w) => w.name.startsWith('每日签到'))
+  assert.match(b.name, /今日未签/)
+  assert.equal(b.usedNote, '请去豆包电脑版签', '未签时让用户自己去签')
+  assert.doesNotMatch(b.usedNote, /已领/, '不能谎报已领')
 })

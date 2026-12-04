@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, writeFile, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -81,14 +81,85 @@ test('没有 web_id / user_unique_id 的记录跳过', async () => {
   })
 })
 
-test('多条记录取最后一个', async () => {
+test('同一个库里有多个 aid 时，优先取对话应用那条（497858）', async () => {
+  // 本机实测的真实情况：localStorage 里同时存在
+  //   aid=582478（客户端自身，来源 chrome://doubao-b...）
+  //   aid=497858（对话页，来源 https://www.doubao.com/）
+  //   aid=2562  （另一条产品线）
+  // 随便抓一条会拿到错的设备标识，所以必须优先 497858。
   const buf = Buffer.concat([
-    record('497858', { web_id: '7111111111111111111' }),
-    record('497858', { web_id: '7222222222222222222' }),
+    record('582478', { web_id: '7707596682346628671' }),
+    record('497858', { web_id: '7707598758696355364' }),
+    record('2562', { web_id: '7707596700482848275' }),
   ])
-  await withDir({ '000007.log': buf }, async (dir) => {
+  await withDir({ '000008.log': buf }, async (dir) => {
     const tokens = await _internal.findTeaCache(dir)
-    // 后来的覆盖先前的——客户端每次启动会重写这个键
-    assert.equal(tokens.web_id, '7222222222222222222')
+    assert.equal(tokens.web_id, '7707598758696355364', '要取 497858 那条，不是文件里最后一条')
   })
+})
+
+test('没有 497858 时退回任意一条可用的', async () => {
+  const buf = Buffer.concat([
+    record('582478', { web_id: '7111111111111111111' }),
+    record('2562', { web_id: '7222222222222222222' }),
+  ])
+  await withDir({ '000009.log': buf }, async (dir) => {
+    const tokens = await _internal.findTeaCache(dir)
+    assert.ok(tokens, '没有首选 aid 时也该能拿到一条')
+    assert.ok(['7111111111111111111', '7222222222222222222'].includes(tokens.web_id))
+  })
+})
+
+test('键名后面紧跟字母时也能匹配（不能加 \\b）', async () => {
+  // 真实 leveldb 里键名后面直接是别的字节：`__tea_cache_tokens_497858u\x01{"web_id":...}`
+  // 数字后面加 \b 会失效——`8` 和 `u` 都是单词字符，边界不成立，正则永远匹配不上。
+  const json = JSON.stringify({ web_id: '7333333333333333333' })
+  const buf = Buffer.concat([
+    Buffer.from([0x00, 0xff]),
+    Buffer.from('__tea_cache_tokens_497858'),
+    Buffer.from('u'),          // 紧跟字母
+    Buffer.from([0x01]),       // 再来个控制字节
+    Buffer.from(json, 'utf8'),
+    Buffer.from([0x01]),
+  ])
+  await withDir({ '000010.log': buf }, async (dir) => {
+    const tokens = await _internal.findTeaCache(dir)
+    assert.ok(tokens, '键名后跟字母时也要能扫到')
+    assert.equal(tokens.web_id, '7333333333333333333')
+  })
+})
+
+test('当前 profile 没有 tea cache 时，去其他 profile 找', async () => {
+  // 真实场景：客户端默认用 Profile 2（last_used），但对话页是在 Default 里开的。
+  // tea cache 按 profile 存，设备标识是设备级的——所以当前 profile 没有时
+  // 必须去别的 profile 找，否则永远拿不到 webId（issue #25）。
+  const base = await mkdtemp(join(tmpdir(), 'ud-'))
+  try {
+    const mk = async (prof, tokens) => {
+      const dir = join(base, prof, 'Local Storage', 'leveldb')
+      await mkdir(dir, { recursive: true })
+      if (tokens) await writeFile(join(dir, '000001.log'), record('497858', tokens))
+    }
+    await mk('Profile 2', null)
+    await mk('Default', { web_id: '7000000000000000001', user_unique_id: '7000000000000000001' })
+
+    const found = await _internal.findTeaCacheInSiblingProfiles(join(base, 'Profile 2'))
+    assert.ok(found, '应该能在 Default 里找到')
+    assert.equal(found.web_id, '7000000000000000001')
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('所有 profile 都没有 tea cache 时返回 undefined', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'ud-'))
+  try {
+    for (const prof of ['Default', 'Profile 2']) {
+      await mkdir(join(base, prof, 'Local Storage', 'leveldb'), { recursive: true })
+    }
+    const found = await _internal.findTeaCacheInSiblingProfiles(join(base, 'Profile 2'))
+    assert.equal(found, undefined)
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
 })

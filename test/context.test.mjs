@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { conversationKey, nextConversationKey } from '../lib/context.mjs'
 import { prepareRequest, upstreamBody } from '../lib/protocol.mjs'
-import { chat } from '../lib/chat.mjs'
+import { chat, buildUsage } from '../lib/chat.mjs'
 import { BASE } from '../lib/session.mjs'
 
 const selected = { key: 'doubao-qwen4-max', modeId: 3, agentMode: 2, level: 4, extraParams: {} }
@@ -204,6 +204,20 @@ test('末尾追加多条 user 或 tool+user 提醒（如 dsh 的 system-reminder
   const text3 = body3.messages[0].content_block[0].content.text_block.text
   assert.match(text3, /工具输出/)
   assert.match(text3, /<system-reminder>t3<\/system-reminder>/)
+})
+
+test('长对话触发 prompt 压缩时，复用会话的 cached_tokens 按实际发送文本扣减而不失真', () => {
+  // 模拟真实长会话：prepared.prompt 被压到 15467 字符，本轮新工具输出 ~13000 ASCII 字符（~3250 token），
+  // 豆包实报总输入 37343 token。按旧公式 (15467-13000)/15467 只会报 16%，真实命中应 > 85%。
+  const prepared = { prompt: 'x'.repeat(15467) }
+  const reported = { system_prompt: 4790, messages: 32553, skills: 0, tools: 0 }
+  const reusedUsage = buildUsage(prepared, 'ok', reported, { reused: true, sentText: 'a'.repeat(13000) })
+  const ratio = reusedUsage.prompt_tokens_details.cached_tokens / reusedUsage.prompt_tokens
+  assert.ok(ratio > 0.85 && ratio < 0.95, `压缩场景复用命中率应准确反映真实增量，实际 ${(ratio * 100).toFixed(1)}%`)
+
+  // 新建会话即便触发压缩，也必须如实报 0
+  const freshUsage = buildUsage(prepared, 'ok', reported, { reused: false, sentText: 'a'.repeat(13000) })
+  assert.equal(freshUsage.prompt_tokens_details.cached_tokens, 0)
 })
 
 test('nextConversationKey 与下一轮 conversationKey 完全一致（含首轮和工具调用）', () => {

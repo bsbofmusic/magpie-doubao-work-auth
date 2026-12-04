@@ -113,6 +113,53 @@ test('复用时分段文本仍带指令头', () => {
   assert.match(text, /工具/, '复用模式也要带工具说明')
 })
 
+test('复用会话时不重复发送大段 system instructions，避免上下文按轮暴涨', () => {
+  const bigSystem = '系统约束规则。'.repeat(5000)
+  const p = prepareRequest({
+    model: 'x',
+    messages: [
+      { role: 'system', content: bigSystem },
+      { role: 'user', content: '第一轮问题' },
+      { role: 'assistant', content: '第一轮回答' },
+      { role: 'user', content: '第二轮短问' },
+    ],
+  })
+  const reuse = upstreamBody({ bot: '1' }, p, selected, [], { conversationId: '1', messageIndex: 2 })
+  const text = reuse.messages[0].content_block[0].content.text_block.text
+  assert.ok(text.length < 2000, `复用增量不应重发大段 system prompt（实际 ${text.length} 字符）`)
+  assert.match(text, /第二轮短问/)
+  assert.doesNotMatch(text, /系统约束规则。系统约束规则。/)
+})
+
+test('并行工具调用返回多条 tool 结果时，前缀键仍命中且 delta 包含全部 tool 结果', () => {
+  const turn1 = prepareRequest({ model: 'x', messages: [{ role: 'user', content: '查两个文件' }] })
+  const assistantMsg = {
+    role: 'assistant',
+    content: '',
+    tool_calls: [
+      { id: 'c1', type: 'function', function: { name: 'read', arguments: '{"p":"a"}' } },
+      { id: 'c2', type: 'function', function: { name: 'read', arguments: '{"p":"b"}' } },
+    ],
+  }
+  const savedKey = nextConversationKey([...turn1.conversation, assistantMsg], selected).key
+
+  const turn2 = prepareRequest({
+    model: 'x',
+    messages: [
+      { role: 'user', content: '查两个文件' },
+      { ...assistantMsg, content: null },
+      { role: 'tool', tool_call_id: 'c1', content: '文件A内容' },
+      { role: 'tool', tool_call_id: 'c2', content: '文件B内容' },
+    ],
+    tools: [{ type: 'function', function: { name: 'read', parameters: { type: 'object' } } }],
+  })
+  assert.equal(conversationKey(turn2.conversation, selected).key, savedKey, '多条连续 tool 结果应命中上一轮保存的键')
+  const reuse = upstreamBody({ bot: '1' }, turn2, selected, [], { conversationId: '1', messageIndex: 2 })
+  const text = reuse.messages[0].content_block[0].content.text_block.text
+  assert.match(text, /文件A内容/, 'delta 应包含第一条 tool 结果')
+  assert.match(text, /文件B内容/, 'delta 应包含第二条 tool 结果')
+})
+
 test('nextConversationKey 与下一轮 conversationKey 完全一致（含首轮和工具调用）', () => {
   const turn1 = prepareRequest({ model: 'x', messages: [{ role: 'user', content: '你好' }] })
   const next1 = nextConversationKey([...turn1.conversation, { role: 'assistant', content: '你好！' }], selected)

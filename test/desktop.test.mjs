@@ -12,13 +12,19 @@ const { _internal } = await import('../lib/desktop.mjs')
  * 真实的 leveldb 里 key 和 value 都带二进制前缀，所以正文用非 ASCII 字节包一层，
  * 让正则的「抓到可打印字符结束」那条能生效。
  */
-function record(aid, tokens) {
+function record(aid, tokens, source = 'https://www.doubao.com/') {
+  // 模拟真实 leveldb 记录：键名后面直接跟字母（实测是 u / r），
+  // JSON 后面再跟一段来源 URL，形如 `\x01K_https://www.doubao.com/`。
+  // 这两点都是本机实测到的，之前自造数据用 \x00 分隔，把正则的 bug 盖住了。
   const json = JSON.stringify(tokens)
   return Buffer.concat([
     Buffer.from([0x00, 0x01, 0xff]),
     Buffer.from(`__tea_cache_tokens_${aid}`),
-    Buffer.from([0x00, 0x00, 0x00]),
+    Buffer.from('u'),                    // 键名后紧跟字母，不是分隔符
+    Buffer.from([0x01]),
     Buffer.from(json, 'utf8'),
+    Buffer.from([0x01]),
+    Buffer.from(`K_${source}`),
     Buffer.from([0x00, 0xfe]),
   ])
 }
@@ -81,20 +87,54 @@ test('没有 web_id / user_unique_id 的记录跳过', async () => {
   })
 })
 
-test('同一个库里有多个 aid 时，优先取对话应用那条（497858）', async () => {
-  // 本机实测的真实情况：localStorage 里同时存在
-  //   aid=582478（客户端自身，来源 chrome://doubao-b...）
-  //   aid=497858（对话页，来源 https://www.doubao.com/）
-  //   aid=2562  （另一条产品线）
-  // 随便抓一条会拿到错的设备标识，所以必须优先 497858。
+test('多条 tea cache 时，选来源是 doubao.com 的那条（不是按 aid 挑）', async () => {
+  // 真实情况：localStorage 里同时存在
+  //   aid=582478  来源 chrome://doubao-b...      （客户端自身）
+  //   aid=497858  来源 https://www.doubao.com/  （对话页，要这个）
+  //   aid=2562    来源 chrome://doubao-cha...    （另一条产品线）
+  // 判据是**来源 URL**，不是 aid 编号——aid 会随产品线变，来源语义不会。
   const buf = Buffer.concat([
-    record('582478', { web_id: '7707596682346628671' }),
-    record('497858', { web_id: '7707598758696355364' }),
-    record('2562', { web_id: '7707596700482848275' }),
+    record('582478', { web_id: '7707596682346628671' }, 'chrome://doubao-chat/'),
+    record('497858', { web_id: '7707598758696355364' }, 'https://www.doubao.com/'),
+    record('2562', { web_id: '7707596700482848275' }, 'chrome://doubao-chat/'),
   ])
   await withDir({ '000008.log': buf }, async (dir) => {
     const tokens = await _internal.findTeaCache(dir)
-    assert.equal(tokens.web_id, '7707598758696355364', '要取 497858 那条，不是文件里最后一条')
+    assert.equal(tokens.web_id, '7707598758696355364', '要取 doubao.com 那条')
+  })
+})
+
+test('aid 变了也照样按来源选（不认产品编号）', async () => {
+  // 豆包改版换了 aid，只要来源还是 doubao.com 就该选中
+  const buf = Buffer.concat([
+    record('999999', { web_id: '7500000000000000001' }, 'chrome://doubao-chat/'),
+    record('123456', { web_id: '7500000000000000002' }, 'https://www.doubao.com/chat/'),
+  ])
+  await withDir({ '000011.log': buf }, async (dir) => {
+    const tokens = await _internal.findTeaCache(dir)
+    assert.equal(tokens.web_id, '7500000000000000002', '按来源选，不按 aid')
+  })
+})
+
+test('没有 doubao.com 来源时，排除 chrome:// 这类内置页', async () => {
+  const buf = Buffer.concat([
+    record('582478', { web_id: '7600000000000000001' }, 'chrome://doubao-chat/'),
+    record('777', { web_id: '7600000000000000002' }, 'https://other.example/'),
+  ])
+  await withDir({ '000012.log': buf }, async (dir) => {
+    const tokens = await _internal.findTeaCache(dir)
+    assert.equal(tokens.web_id, '7600000000000000002', '非内置页优先于 chrome://')
+  })
+})
+
+test('同域名多条时取时间戳最新的', async () => {
+  const buf = Buffer.concat([
+    record('497858', { web_id: '7400000000000000001', timestamp: 1 }, 'https://www.doubao.com/'),
+    record('497858', { web_id: '7400000000000000002', timestamp: 2 }, 'https://www.doubao.com/'),
+  ])
+  await withDir({ '000013.log': buf }, async (dir) => {
+    const tokens = await _internal.findTeaCache(dir)
+    assert.equal(tokens.web_id, '7400000000000000002')
   })
 })
 

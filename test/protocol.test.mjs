@@ -373,3 +373,47 @@ test('签到窗口只报状态，不代签：已签说已签，未签让用户�
   assert.equal(b.usedNote, '请去豆包电脑版签', '未签时让用户自己去签')
   assert.doesNotMatch(b.usedNote, /已领/, '不能谎报已领')
 })
+
+test('只发图片不配文字时，补一句默认指令（text_block 不能为空）', () => {
+  const prepared = prepareRequest({
+    model: 'm',
+    messages: [{
+      role: 'user',
+      content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,AAA' } }],
+    }],
+  })
+  assert.equal(prepared.prompt, '', '原始 prompt 确实是空的')
+  assert.equal(prepared.images.length, 1, '图片收集到了')
+
+  const body = upstreamBody(
+    { bot: '1' },
+    prepared,
+    { key: 'k', modeId: 3, agentMode: 2, level: 5, extraParams: {} },
+    [],
+    undefined,
+  )
+  const textBlock = body.messages[0].content_block.find((b) => b.block_type === 10000)
+  const text = textBlock?.content?.text_block?.text
+  assert.ok(text && text.length > 0, 'text_block 不能为空，要补默认指令')
+  assert.match(text, /图片/, '补的内容应该跟图片有关')
+})
+
+test('有文字时不补默认指令', () => {
+  const prepared = prepareRequest({
+    model: 'm',
+    messages: [{
+      role: 'user',
+      content: [
+        { type: 'text', text: '这个按钮怎么改' },
+        { type: 'image_url', image_url: { url: 'data:image/png;base64,AAA' } },
+      ],
+    }],
+  })
+  const body = upstreamBody(
+    { bot: '1' }, prepared,
+    { key: 'k', modeId: 3, agentMode: 2, level: 5, extraParams: {} },
+    [], undefined,
+  )
+  const text = body.messages[0].content_block.find((b) => b.block_type === 10000)?.content?.text_block?.text
+  assert.equal(text, '这个按钮怎么改', '有文字时不该被替换')
+})

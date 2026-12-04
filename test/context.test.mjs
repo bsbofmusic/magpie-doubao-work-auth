@@ -160,6 +160,52 @@ test('并行工具调用返回多条 tool 结果时，前缀键仍命中且 delt
   assert.match(text, /文件B内容/, 'delta 应包含第二条 tool 结果')
 })
 
+test('末尾追加多条 user 或 tool+user 提醒（如 dsh 的 system-reminder）时，前缀键仍命中且整批进 delta', () => {
+  const turn1 = prepareRequest({
+    model: 'x',
+    messages: [
+      { role: 'user', content: '第一问' },
+      { role: 'user', content: '<system-reminder>t1</system-reminder>' },
+    ],
+  })
+  assert.equal(conversationKey(turn1.conversation, selected).key, 'empty', '首轮无 assistant 时应为 empty')
+
+  const a1 = { role: 'assistant', content: '第一答' }
+  const savedKey = nextConversationKey([...turn1.conversation, a1], selected).key
+
+  // 场景 1：新轮次追加 2 条 user（正文 + <system-reminder>）
+  const turn2 = prepareRequest({
+    model: 'x',
+    messages: [
+      ...turn1.conversation,
+      a1,
+      { role: 'user', content: '第二问' },
+      { role: 'user', content: '<system-reminder>t2</system-reminder>' },
+    ],
+  })
+  assert.equal(conversationKey(turn2.conversation, selected).key, savedKey)
+  const body2 = upstreamBody({ bot: '1' }, turn2, selected, [], { conversationId: '1', messageIndex: 2 })
+  const text2 = body2.messages[0].content_block[0].content.text_block.text
+  assert.match(text2, /第二问/)
+  assert.match(text2, /<system-reminder>t2<\/system-reminder>/)
+
+  // 场景 2：tool 结果后追加 user <system-reminder>
+  const turn3 = prepareRequest({
+    model: 'x',
+    messages: [
+      ...turn1.conversation,
+      a1,
+      { role: 'tool', tool_call_id: 'c1', content: '工具输出' },
+      { role: 'user', content: '<system-reminder>t3</system-reminder>' },
+    ],
+  })
+  assert.equal(conversationKey(turn3.conversation, selected).key, savedKey)
+  const body3 = upstreamBody({ bot: '1' }, turn3, selected, [], { conversationId: '1', messageIndex: 2 })
+  const text3 = body3.messages[0].content_block[0].content.text_block.text
+  assert.match(text3, /工具输出/)
+  assert.match(text3, /<system-reminder>t3<\/system-reminder>/)
+})
+
 test('nextConversationKey 与下一轮 conversationKey 完全一致（含首轮和工具调用）', () => {
   const turn1 = prepareRequest({ model: 'x', messages: [{ role: 'user', content: '你好' }] })
   const next1 = nextConversationKey([...turn1.conversation, { role: 'assistant', content: '你好！' }], selected)

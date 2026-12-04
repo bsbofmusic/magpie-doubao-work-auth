@@ -2,6 +2,13 @@
 
 只记对使用者有影响的改动，内部重构不写。倒序排列。
 
+## 0.5.4（2026-12-05）
+
+- **修复「从客户端读取」报 `webId 缺失或无效`。** 扫客户端本地数据时把键名写死成了 `__tea_cache_tokens_1044603`，而对话应用用的是 `aid=497858`，客户端写的是新键，永远扫不到，设备标识恒为空。现在按 `__tea_cache_tokens_<任意数字>` 匹配，不再认产品 ID。
+- **工具调用缺 `name` 时不再整轮失败。** 多轮调用之后模型偶尔会漏掉或写错函数名，之前直接 502 中断；现在丢掉那个坏调用、保留其余可用的继续。`tool_choice: required` 时不糊弄，仍然报错。
+- **修长时间运行后的卡顿。** 临时会话清理积压到 200 多条时，每个请求都要在进上游之前耗掉几分钟（网关上看是 499 after 15m）。现在给 `begin()` 加了 3 秒 / 8 条的上限，单条记录最多翻 5 页，超过 7 天的 retry 记录只删本地文件不联网。`finish()` 仍全量清理。感谢 [@1sh1ro](https://github.com/1sh1ro) 的 [PR #26](https://github.com/miaocell/magpie-doubao-work-auth/pull/26)。
+- 签到提示改为「请去豆包电脑版签」，明确是让用户自己签。
+
 ## 0.5.3（2026-11-30）
 
 - **修复签到状态误判。** 有的账号明明有「每日签到领 200 额度」，但上游 `launch` 里 `campaign_group_code` 返回的是空字符串，插件据此判成「没有投放签到活动」，详情接口一次都没请求过，状态永远显示不出来。现在空的时候退回默认活动组再查一次；真没投放的账号会收到 `campaign not found`，照样走未投放分支，不会误报。感谢 [@sheep-programmer](https://github.com/sheep-programmer) 在 [#23](https://github.com/miaocell/magpie-doubao-work-auth/issues/23) 把定位、补丁和验证结果都写全了。
